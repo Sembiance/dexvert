@@ -14,6 +14,6 @@ export class pes extends Format
 		So we convert to both SVG and PNG with convert.
 		NOTE: Some of these files produce HUGE resulting files and the process can take a good amoung of time to complete.`;
 
-	converters = ["convert & convert[outType:svg]"];
+	converters = [["filestar", "convert"], ["convert[outType:svg]"]];	// png from filestar, or convert if filestar fails (no network, trial used up). svg always from convert
 }
 

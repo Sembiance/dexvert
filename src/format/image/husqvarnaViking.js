@@ -8,5 +8,5 @@ export class husqvarnaViking extends Format
 	ext            = [".hus"];
 	forbidExtMatch = true;
 	magic          = ["Husqvarna Viking embroidery format", "Husqvarna Designer I Embroidery Machine Format", /^fmt\/2000( |$)/];
-	converters     = ["konvertor"];
+	converters     = ["filestar", "konvertor"];
 }

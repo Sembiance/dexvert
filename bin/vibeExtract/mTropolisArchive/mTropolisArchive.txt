@@ -1,0 +1,698 @@
+mTropolis compiled project segments
+===================================
+
+Scope and notation
+------------------
+
+A built title consists of a startup segment and zero or more continuation
+segments. The startup segment holds the project catalog. Each catalog entry
+addresses a bounded stream within a particular physical segment. A stream
+contains project objects and can contain its own resource pool. There is no
+filesystem directory tree. Authoring names, GUIDs, catalog slots, stream
+ordinals, and physical addresses are five different identifiers.
+
+This specification describes the 1.x and 2.x compiled Windows persistence
+layouts. Known Macintosh and dual-platform differences are included. The
+wire layout and extraction rules have a wider verified scope than the
+interpretation of every field. "Private" means the position and length are
+known and the interpretation is unresolved. Writers can persist inactive
+union bytes, memory handles, and uninitialized storage. Readers must allow
+nonzero values in those fields. Extensions can define additional byte layouts.
+
+Offsets are in bytes. Ranges are half-open. There is no implicit alignment,
+including after strings. Decimal counts below are decimal even in sections
+headed by hexadecimal type IDs. u8/u16/u32 are unsigned integers, i16/i32
+are signed two's-complement integers, and bytes[n] is an exact byte sequence.
+The first platform word is always little-endian. Unless overridden, all
+subsequent integers follow the platform encoding of their containing object.
+Windows is little-endian and Macintosh is big-endian. A counted name includes
+its zero terminator when one is present. Always consume the recorded count.
+A zero length is legal. Fixed-width strings end at the first NUL, and any
+bytes through the end of the field still occupy storage. Display text using
+the title's code page. Windows Western and Mac Roman are common. Original
+text resources can be exported without transcoding.
+
+A point is two signed 16-bit components, x,y on Windows and y,x on Macintosh.
+A rectangle is four signed 16-bit components, left,top,right,bottom on
+Windows and top,left,bottom,right on Macintosh. Right and bottom are exclusive.
+An event is (u32 event, u32 information). Event 900 carries an author message
+ID. A color in an object is Windows bytes blue,green,red,unused or Macintosh
+u16 red,green,blue. A real is Windows IEEE binary64 or Macintosh big-endian
+80-bit extended, with 1 sign bit, 15 exponent bits, and a 64-bit explicit
+significand. Fixed resolutions are unsigned 16.16 dots per inch.
+
+Startup and physical addressing
+-------------------------------
+
+Offset   Width   Field
+0x00       2     Platform. 0 Macintosh, 1 Windows, 8 dual-platform.
+0x02       4     Signature, numeric 0xaa55a5a5.
+0x06       4     Generation. 0 for 1.x, 0x02000000 for 2.x.
+0x0a       4     Header offset, normally 14.
+0x0e      20     Project header at the preceding offset.
+
+The dual-platform startup catalog uses Windows integer encoding. The project
+header has u32 type 1002, u16 revision 0, u32 persistence flags, u32 size 20,
+u16 private, u32 catalog position. The catalog normally begins at offset 34.
+Do not identify a project by its filename or by looking for embedded media
+signatures. Continuation segments need the catalog from their startup segment.
+
+The catalog starts with u32 type 1000, u16 revision (2 or 3), u32 flags,
+u32 directoryBytes, u16 streamCount, u16 private, u16 tableVersion
+(usually 1), u16 segmentCount. Its end is catalogStart + 22 + directoryBytes.
+The stream directory follows immediately. For each stream, in ordinal order
+starting at 1, read bytes[24] stream class and u16 segment ordinal (1-based).
+Revision 2 appends (u32 offset, u32 length) for the project platform. Revision
+3 appends (u32 macOffset, u32 macLength, u32 winOffset, u32 winLength).
+Offsets refer to the start of the specified physical segment. Zero-length
+views carry no bytes. Views can refer to the same physical range. Preserve
+one physical copy when reconstructing overlap. Dual-platform projects may
+use shared Windows-format asset streams. Boot, scene, and asset streams have
+names such as bootStream, sceneStream and assetStream with case variants.
+
+After the stream table read u32 1, followed by segmentCount descriptors. Each
+is u32 authoring ID, u16 labelLength, bytes[labelLength] label, u16 pathLength,
+bytes[pathLength] exported folder path. The path can name a machine-local
+authoring folder. The segment ordinal is the descriptor's array position plus
+one. A segment declaration can have zero nonempty streams. A missing physical
+segment affects only the ranges assigned to it. No source bytes for those
+ranges can be reconstructed from the startup directory.
+
+Record framing and lookup
+-------------------------
+
+Relative to the start of each record P, the common prefix is
+
+     +0   u32 type
+     +4   u16 revision
+     +6   u32 flags/marker
+    +10   u32 sizeWord
+    +14   type-specific body
+
+For a regular scene object, modifier, extension directory, or asset pool,
+the next object's start is P + sizeWord. Exceptions include the asset catalog,
+label map, media descriptors, and plug-in records described below. Reaching
+the exact catalogued stream end terminates traversal. Unknown revisions of
+a non-self-delimiting class cannot safely be skipped by following sizeWord.
+
+In structural flags the low bits 1, 4, 8 mean has modifiers, has children,
+and last sibling. In modifier flags bit 2 marks the last modifier. Container
+objects and following siblings form a logical hierarchy even though the
+records are serialized consecutively. Scene instances refer to resources
+by asset ID. Multiple streams can carry the same ID. Preserve each distinct
+representation and the identities of all source occurrences.
+
+0x000d, asset catalog, revisions 2 through 4. Read u32 private and u32 count
+after the common prefix. Each entry has u32 flags1, u16 nameBytes, u16 private,
+u32 stream field, u32 absolute record position. Revisions 3 and 4 add
+u32 asset class and u32 flags2. Then read bytes[nameBytes]. Asset IDs are
+implicit and run from 1 to count inclusive. The size word counts 22 plus the
+total name storage, excluding the fixed entries. Flag 1 marks an unused or
+deleted slot. Catalog class codes include 2 palette, 0x0e still image, 0x10
+mToon, 0x1f text, 0x54 audio, 0x55 movie, and 0x5c MIDI. These codes use a
+different namespace from stream record types. Stream and position fields
+can be stale, including for live-looking entries. A slot is evidence of a
+name, and a parsed resource definition is evidence of stored content.
+For recovery, verify the referenced stream, physical bounds, record type,
+and matching asset ID before trusting an index position.
+
+0x0022, label map, revision 0. sizeWord normally describes only the 22-byte
+fixed part. Read u32 numberOfGroups, u32 nextID. For each group read u32
+nameLength, u32 groupID, u32 flags, bytes[nameLength], u32 childCount. Each
+child is u32 nameLength, u32 isGroup, u32 labelID, u32 private, u32 flags,
+bytes[nameLength]. A group child has an additional u32 childCount followed
+immediately by its children. Walk in depth-first order.
+
+0x002b, installed extensions, revision 1. Read u16 activeCount. The rest is
+an array of 84-byte slots. Each active slot is u8 category, a 17-byte class
+identifier, u16 extension revision, a 32-byte display name, a 16-byte kit
+name, a 16-byte publisher name. Remaining slots are inactive capacity.
+0x03e9 revision 0 identifies a stream. Its body is a 16-byte name, two
+project identifier bytes, four private bytes, and a u16 private word.
+0x03ec revisions 2 and 3 contain u16 private, point presentation dimensions,
+u16 color depth, u16 display mode. 0x0019 revision 0 contains a u16 project
+setting of unknown purpose. 0x0017 revisions 0/1 contain u16 number of global
+modifiers/aliases and four private bytes. 0xfffffffe revision 0 is a deleted
+modifier slot, normally just the 14-byte prefix.
+
+Media descriptors and pool
+--------------------------
+
+The following layouts use A for the byte immediately after the common asset
+fields. Starting at P+14 these fields are four private bytes, u32 asset ID,
+and four private bytes, giving A=P+26. They are also present at this location
+in the mToon and external movie layouts, where other prefix words are class
+specific. Never insert alignment before A. A reference to a pool payload is
+an absolute segment offset. Type 0xffff revision 0 consists of the common
+prefix followed by sizeWord-14 bytes of packed resource data. Payloads can
+be stored after several descriptors. Pool bytes have no independent filename,
+signature or separator.
+
+0x000e  Still image, revisions 1 and 2
+  From A read bytes[10 Windows / 44 Mac], rect, u32 horizontal and vertical
+  DPI, u16 bit depth, u16 stride, u32 planeWord, u32 planeBytes, u32 planeAux,
+  rect, u32 payloadOffset, u32 payloadBytes. The two rectangles and the plane
+  metadata are retained independently. Rows on Windows are bottom-up, with
+  stride rounded up to a multiple of four. Some Windows writers retain a
+  big-endian stride. The DIB row size, 4*ceil(width*depth/32), identifies
+  its byte order independently. Macintosh rows are top-down.
+  Indexed images use 1, 2, 4, or 8 bits per pixel, high bits first. A 16-bit
+  word uses RGB555, red in bits 14..10, green 9..5, blue 4..0. A Windows
+  32-bit pixel is B,G,R,X and a Mac 32-bit pixel is X,R,G,B.
+  Windows indexed planes may include a 256-entry local DIB color table after
+  the pixels, each entry B,G,R,unused. In this layout planeBytes equals the
+  raster extent and payloadBytes equals planeBytes+1024. The size word can
+  exclude those 1024 bytes. Use payloadBytes. Other images depend on a
+  palette selected by the scene. Row padding, unused packed bits, and the X
+  channel are part of the native image bytes.
+
+0x001e  Color table, revision 0
+  Windows has bytes[14] after A, then 256 entries (u8 R,G,B,flags). The
+  complete record is 1064 bytes. On Macintosh, read bytes[20], the QuickDraw
+  color-table header (u32 seed, u16 flags, u16 lastIndex), then 256 entries
+  (u16 index,R,G,B), total 2102 bytes. Preserve entry order. A standalone
+  palette can be shown as a 16 by 16 indexed swatch with indices 0..255.
+
+0x0011  Sampled sound, revision 2
+  From A read bytes[16]. Windows then has u16 sampleRate, u8 bits, bytes[3],
+  u8 encoding, u8 channels, bytes[4] coded duration, bytes[18], u16 rateCopy,
+  bytes[2]. Macintosh has bytes[4], u16 sampleRate, bytes[5], u8 bits, u8
+  encoding, u8 channels, bytes[4] coded duration, bytes[20], u16 rateCopy.
+  Both continue with u32 cueBytes, u16 cueCount, bytes[4], u32 payloadOffset,
+  u32 payloadBytes. Each cue is u16 private, u32 private, u32 sample-frame
+  position, u32 cue ID. Consume cueBytes-14*cueCount trailing cue bytes.
+  Cue positions count interleaved sample frames. Encoding 0 is PCM. Windows
+  8-bit PCM is unsigned. Signed multibyte PCM follows stream byte order.
+  Encoding codes 3 and 4 designate Macintosh MACE 3:1 and 6:1.
+  One legacy cue writer counts the cue block twice in its locator. With D
+  equal to the actual descriptor length including cueBytes, when cueBytes>0
+  and sizeWord-D-payloadBytes equals cueBytes, subtract cueBytes from
+  payloadOffset and add it to payloadBytes. This leaves the end address
+  unchanged. Other size words can omit an odd final PCM/padding byte.
+  The declared pool extent governs the bytes preserved. An ID can identify
+  a named marker that recurs at several positions. In RIFF WAVE each cue
+  entry is assigned a unique ordinal and retains its stored position. The
+  original IDs are in the project descriptor.
+
+0x001f  Text or pre-rendered label, revisions 2 and 3
+  From A read bytes[10 Windows / 44 Mac], rect, two u32 DPI values, u16 private,
+  a two-byte BIG-ENDIAN bitmap stride (also on Windows), u32 private,
+  u32 bitmapBytes, bytes[20], u32 textBytes, bytes[8], u16 alignment,
+  then, in revision 3, u16 representation. Windows revision 2 ends its fixed
+  header at alignment and immediately stores textBytes of plain text, starting
+  at P+98. In revision 3, if representation bit 0 is set, read bitmapBytes of
+  inline one-bit pixels. Index 0 is white and 1 black. Respect the stored
+  row stride and platform row direction. Otherwise read textBytes of inline
+  text, including all stored controls. On Macintosh plain text is followed
+  by u16 spanCount and spanCount 20-byte style spans. Each is bytes[2],
+  u16 start, bytes[4], u16 fontID, u8 fontFlags, u8 private, u16 pointSize,
+  bytes[6]. Alignment values 0, 1 and 0xffff mean left, center and right.
+
+0x0010  QuickTime movie, revision 0 (also Mac revision 1)
+  From A read u16 externalNameBytes, bytes[32 Windows / 66 Mac], u32 movieBytes,
+  bytes[12], u32 absoluteMoovPosition. Windows adds u32 trailerBytes, bytes[8].
+  Mac revision 1 adds bytes[4]. Read bytes[externalNameBytes], then movieBytes
+  of inline QuickTime atoms, then trailerBytes on Windows. A zero movieBytes
+  with an external name designates a referenced file. The Windows trailer can
+  mirror annotation data in a QuickTime TrUD atom. This form has two u32 values,
+  u32 name length, then that many name bytes. The meanings of the first two
+  words are not fully established.
+  The movie atoms use QuickTime big-endian sizes and fields. A size of 1
+  introduces an extended 64-bit size. A size of 0 extends to the enclosing
+  boundary. Under moov/trak/mdia/minf/stbl, stco and co64 each contain a
+  4-byte version/flags, u32 count, and count unsigned 32- or 64-bit chunk
+  offsets. For embedded, self-contained media, subtract the absolute start
+  of the movie payload from every such offset to make an independent movie.
+  Validate each table within its atom, and each relocated offset within the
+  movie. Preserve the other atoms and media bytes.
+
+0x0024  External AVI reference, revision 0
+  From A read u16 nameBytes, bytes[64], bytes[nameBytes] external pathname.
+  The reference has no inline AVI payload. Name and length fields determine
+  its extent. External movie objects can carry an unusable generic size word.
+
+0x000f  mToon animation, revision 1
+  From A read bytes[50 Windows / 84 Mac], u32 base (absolute frame pool
+  offset), u32 poolLength. The generic size word typically marks the size of
+  the leading descriptor through these fields (84 Windows). Next comes the
+  animation header in platform byte order.
+
+    u32 zero, u32 0x546f6f6e, u16 version, bytes[4] private
+    u32 encodingFlags, rect canvas, u16 frameCount
+    bytes[6] private, u32 horizontalDPI, u32 verticalDPI
+    u16 depth, u32 codec, bytes[8] private, u32 codecBytes, point registration
+
+  A frame descriptor is 56 bytes on Windows or 58 on Macintosh. Repeat it
+  frameCount times.
+    bytes[4] private, rect frame, u32 offsetRelativeToBase, u16 private,
+    u32 storedLength, u8 private, u8 keyframe, u8 platformBit, u8 private,
+    rect frame2, u32 horizontalDPI, u32 verticalDPI, u16 depth, u32 private,
+    u16 decodedStride, bytes[2 Windows / 4 Mac] private, u32 decodedLength
+
+  Read codecBytes of codec description. If encodingFlags & 0x20000000, read
+  u32 tag=1, u32 blockSize, u32 rangeCount. Each range has u32 firstFrame,
+  u32 lastFrame, u8 nameBytes, u8 private, bytes[nameBytes]. Do not search
+  for the next object inside compressed frame data. Flag 0x80 indicates
+  temporal compression and 0x08 trimming. Codec 0 stores raw rows using the
+  frame descriptor. Codec 0x2e524c45 is the mFactory RLE codec. Other codes
+  can name QuickTime codecs and use the codec description for initialization.
+
+  Each nonempty RLE packet has five BIG-ENDIAN u32 words. They are a frame
+  tag (0x524c4520 key frame or 1 delta), version (0x01000001 for indexed
+  8-bit or 0x01000002 for 16-bit), raster width, raster height, and coded
+  length. Some writers count only the coefficients, others include this
+  20-byte header. The frame descriptor supplies the packet boundary.
+  A coefficient is one byte for indexed data or one platform-endian u16
+  for RGB555. Start at x=0,y=0 in storage-row order. Let M be 0x80 or 0x8000.
+  A delta starts with the preceding reference raster of matching dimensions.
+  An independent key frame starts with zero-valued pixels.
+
+    c = 0       Read d. If d&M, advance y by d-M and set x=0.
+                Otherwise leave d pixels unchanged and advance x by d.
+    c & M       Copy the next c-M coefficients literally and advance x.
+                The single coefficient M encodes zero literals, consumes no
+                pixel values and can also appear after the final raster row.
+    0 < c < M   Read one pixel value, repeat it c times, and advance x.
+                The encoder can flush a maximum repeat twice. Immediately
+                after (M-1,value), the pair (0,value) is then a zero-length
+                repeat. Consume it without moving the cursor.
+
+  A run cannot cross the right edge. At x=width set x=0 and increment y.
+  Decode with the packet dimensions, which can describe a full canvas even
+  when the descriptor's rectangle is trimmed. Otherwise position the decoded
+  pixels at the frame rectangle's left/top relative to the canvas. Temporal
+  empty frames may repeat the preceding display. The animation's playback
+  rate belongs to an element instance, in frames per second times 100000.
+  The resource can be displayed at different rates, against different
+  backgrounds, or with a different palette by different scenes.
+
+Plug-in modifiers and private resources
+--------------------------------------
+
+Type 0xffffffff uses a 52-byte fixed header in revision 1001 and a 56-byte
+header in revision 2001, counting the common prefix. After the prefix read
+bytes[16] class identifier, u32 instance GUID, bytes[6] private, u16 extension
+revision, u32 editor field, point editor position, u16 n. Revision 2001 adds
+u32 private. Read bytes[n] instance name. The next byte starts extension data.
+The name field is physically n bytes in both revisions.
+
+Let F be the fixed header length. Normally privateLength = sizeWord-F-n.
+Early Windows 1.x writers use sizeWord-F-256*n. The outer 1.x version does
+not distinguish all such writers. When the exact writer is unknown, validate
+both documented layouts against complete stream boundaries and record grammar.
+A stream in which n is always zero cannot distinguish them. An unresolved
+choice on damaged material permits only the common prefix. For revision 2001
+AVICtrl, DlgMgrClient and DlgMgrServer add two bytes to privateLength because
+their internal revision is excluded from their size calculation. This is a
+class rule. Do not apply it to every plug-in.
+
+MOM extension data frequently consists of compact u16-tagged values T. Unlike
+the fixed internal union, each value has its actual size. The following tags
+are hexadecimal.
+
+    00 null and 6e incoming data     no body
+    01 integer                      i32
+    09 universal time               i32 value, i32 scale, i32 base
+    0a point                        platform point
+    0b integer interval             i32 low, i32 high
+    0f floating point               platform real
+    14 boolean                      u16
+    17 event                        u32 code, u32 information
+    64 label                        u32 labelID, u32 supergroupID
+    66 string                       u32 capacity, u32 n, bytes[n]
+    6c color                        platform color
+    73 variable reference           u32 GUID, u32 n, bytes[n] auxiliary data
+
+Auxiliary variable data can contain a name, stale data, or platform handles.
+Treat it as counted bytes. Revision 2001 private data commonly starts with a
+u16 private revision preceding its T values. Empty payloads and openApp have
+no such prefix. The enclosing extension revision and private revision can
+differ. Only a class-specific grammar can establish which scheme applies.
+
+In the following layouts I, E, L, Q, C, F, Pt, and S denote tagged integer,
+event, label, boolean, color, floating point, point, and string, respectively.
+"raw" denotes a field with no type tag.
+
+MIDIModf revisions 1 and 2 store E execute, E terminate, raw u8 embedded.
+If embedded, read raw u8 hasFile. If hasFile, read a BIG-ENDIAN u32 length
+and that many bytes of a Standard MIDI File. Then read raw u8 loop, u8
+overrideTempo, u8 volume, and three tagged floating values (tempo, fade in,
+fade out). For single-note mode read raw u8 channel, note, velocity, program,
+and tagged floating duration. A note command generates no embedded file.
+Its MIDI source name can be a modifier instance name and its identity a GUID.
+
+AlphaMatic private revision 1 stores E enable, E disable, I strength, I depth,
+I imageCount. For each of imageCount images read Pt (width,height) and, at
+depth 16, 4*width*height bytes in top-down row-major order. Each pixel is
+big-endian u16 alpha (0..255), then big-endian RGB555. These pixel fields
+keep this order inside a Windows object. The closing fields are C, F, I.
+The images can have distinct dimensions. They are not asset-catalog entries.
+
+hlPainter private revision 2 stores E,E,L,I,I,Q,C,Q,C,Q, four private bytes,
+and I brushCount. Each brush is raw u16 ID, i16 hotspotX, i16 hotspotY,
+sixteen platform-endian 16-bit mask rows, and a 32-byte fixed name. Within
+a row the most significant bit is the leftmost pixel. A brush has 16x16 bits.
+
+DlgMgrClient private revision 5 uses BIG-ENDIAN values even inside a Windows
+stream. Read E,E,E,L,I options,I trackCount. Each track begins with 30 tagged
+integers. If integer index 29 (zero-based) is nonzero, read two I sound
+settings, I n, and n untagged bytes of sound name. Next read I frameCount,
+frameCount tagged integers, I phonemeCount, and phonemeCount repetitions of
+(I frame, I n, bytes[n] phoneme). The end of the modifier is I identifier,
+Q enabled, E event, L destination, T with-value. The sound name is a logical
+reference. Its spelling does not by itself establish an external sound file.
+
+DlgMgrServer private revision 4 stores E,E,E,S,E,E,S. AVICtrl private
+revision 1 stores E,E,S movie pathname,E,L,E,L,I. Its path refers to external
+media. MediaCue stores E enable,E disable,E send,I flags, raw u16 destination
+type, u32 destination ID, u32 destination group, T with-value, T trigger point,
+T trigger timing. PointMotion private revision 1 stores eight T motion
+parameters (including the enable/disable events), raw u16 message flag and
+four T message fields. ListMod begins with a tagged contents-type label.
+Revision 1 always persists values. Revisions 3/5 have Q persistent. If true,
+read I count and count tagged values. A legacy revision-3 object-list form
+with content label (6,0) persists count 36-byte native object descriptors in
+place of tagged values. Each has nine platform words. Serializing pointers
+in those words does not preserve the referenced heap objects.
+
+Other extension settings can use an ordered sequence of T values bounded
+by the extension length. For instance, CursorMod stores its trigger event,
+optional removal event, and cursor label. ObjRefP holds an event, presence
+setting and optional path. FileMod stores two events, file path, delimiter,
+file type, creator and options. Flasher can store two events, time, integer,
+boolean, time and integer. OpenTitle has an event, path, and option. Rotator,
+Motion, Movement, Tracker, Conductor, Sparkle, MPrefs, ResHandler, Randomizer,
+Print, openApp, fade, panning, and the HooLogic bitmap controls use their
+own ordered settings. Some classes have an empty private body. Bounded
+parsing of the typed fields preserves the values independently of the
+meaning of a particular class's controls.
+
+The following wire sequences further specify the settings in these classes.
+Here U is universal time, V is a variable reference, and N is a null T. The
+pipe separates class variants. Empty means zero bytes of settings.
+
+  Beep              E I
+  Conductor         E E N I
+  CursorMod         E E L (older one-event form E L)
+  DrawBits          E E
+  EditCtrl          empty
+  FileMod           E E S S S S I
+  Flasher           E E U I Q U I
+  Gravity           E E F
+  Momentum          E E F F F F
+  MPrefs            S S L Pt Pt Q Q Q
+  Motion, Movement  E E Pt Q Pt I F I E L N I
+  ObjRefP           E I | E I S (the presence integer selects the path)
+  OpenTitle         E S I
+  Print             E Q Q Q S Q
+  Randomizer        I I | I Pt Pt I
+  ResHandler        E E I I I Pt I I
+  Rotator           E E Q I F Q Pt I Q I E L N I Pt Pt Pt Q Pt I
+  SimpleMessenger   E E
+  Sparkle           E E I I I I I I
+  SysInfo, TextWork empty
+  Tracker           E E L I I L Q
+  fade, panning     E E I I I
+  hlBitmapVariable  empty
+  hlKeyState        empty
+  hlCaptureBitmap   E V
+  hlImportBitmap    E Q Q V V
+  hlPrintBitmap     E V Q Q I I N N
+  hlSaveBitmap      E V Q Q V | E V Q Q N
+  openApp           E S I I Q
+
+Destination, source and with-value parameters can take alternative tags.
+Retain the tag actually stored. For private layouts outside this reference,
+the length from the outer plug-in record remains the authoritative boundary.
+
+Project, element and modifier layouts
+-------------------------------------
+
+The layout list uses B=u8, H=u16, h=i16, I=u32, i=i32, Ns=exactly N bytes,
+and a numeric prefix for repeated scalars (e.g. 2i). @field is a byte string
+with length from the named earlier field. Field labels separated by a colon
+in the grammar name the value to their right. Names such as extra, reserved,
+private and trailing denote storage whose meaning is unresolved. Reserved
+storage may contain nonzero data.
+
+Type 2 (project) has guid:I flags:I length:H name:@length after the record
+prefix. The following structural objects start instead with guid:I length:H,
+then the listed layout, then name:@length. Type 0x15 (text element) adds
+flags:I layer:H section:H, two private bytes on Windows, rect, rect, asset
+ID:I, and eight Windows or thirty Macintosh private bytes before its name.
+  0x0003  section
+    flags:I private:H section:H segment:I
+  0x0005  movie element
+    flags:I layer:H private:44s section:H extra:2s rect:rect rect2:rect
+    asset_id:I rate:I volume:H animation_flags:I private2:8s stream:I
+    trailing:4s
+  0x0006  mToon element
+    flags:I layer:H animation_flags:I private:4s section:H rect:rect
+    rect2:rect asset_id:I rate_x100000:I stream:I trailing:4s
+  0x0007  image element
+    flags:I layer:H section:H rect:rect rect2:rect asset_id:I stream:I
+    private:4s
+  0x0008  graphic element
+    flags:I layer:H section:H rect:rect rect2:rect stream:I private:4s
+  0x000a  sound element
+    flags:I sound_flags:I private:4s right_volume:H left_volume:H balance:h
+    asset_id:I trailing:8s
+  0x0021  subsection
+    flags:I section:H
+  0x0025  AVI element
+    flags:I layer:H private:44s section:H extra:2s rect:rect rect2:rect
+    asset_id:I rate:I volume:H animation_flags:I private2:8s stream:I
+    trailing:4s
+
+Type 0x27 aliases use H aliasIndexPlusOne, I private, I private. Through
+revision 2 a u16 name length precedes the editor point. From revision 2
+there is a u32 GUID after the point. Revision 4 adds u32 extra. Revisions
+with a name length end with the counted name. A behavior (0x2c6) or compound
+variable (0x2c7) starts with H private, I GUID, I flags, H private, I editor
+ID, point editor position, H nameLength, H childCount. Revision 2 and later
+add u32 extra. Read the counted name. A behavior then has u32 behavior flags,
+two events, two private bytes. A compound variable has four private bytes.
+
+The usual modifier prefix, following the common record prefix, is u32 GUID,
+six private bytes, u32 editor ID, point editor position, u16 nameLength and,
+for revisions >=2000, one extra u32. Read the name before the subclass body.
+
+The fixed internal value representation is u16 tag followed by 44 bytes of
+union storage. Its occupied fields start at the first byte of that union.
+Tags 0/null, 0x0d/separate string and 0x1b/incoming have no inline value.
+Tag 1 is i32, 0x10 a point, 0x11 two i32 range endpoints, 0x15 a real,
+0x1a a u8 boolean, 0x1c two u32 reference words, 0x1d two u32 values in
+supergroupID,labelID order. Preserve the unused portion of the 44 bytes.
+Messages use event/destination/with-value fields and counted variable names
+and literal strings. High bits 31, 30 and 29 of ordinary message flags
+suppress immediate delivery, cascade and relay, respectively.
+
+The following are subclass bodies after the name.
+
+  0x0136  change scene
+    scene_flags:I when:event section:I subsection:I scene:I
+  0x0140  return
+    when:event reserved:H
+  0x01a4  sound effect
+    reserved:4s when:event stop:event options:I private:4s asset_id:I
+    trailing:4s
+  0x01fe  simple motion
+    when:event stop:event motion:H direction:H steps:H delay_x4800:I
+    private:4s
+  0x0226  vector motion
+    enable:event disable:event vector:value reserved:H source_length:B
+    string_length:B source:@source_length
+  0x026c  scene transition
+    enable:event disable:event transition:H direction:H reserved:H steps:H
+    duration:I trailing:2s
+  0x0276  element transition
+    enable:event disable:event reveal:H transition:H reserved:H options:H
+    steps:H rate:H
+  0x029a  shared scene
+    reserved:4s when:event section:I subsection:I scene:I
+  0x02bc  if messenger
+    message_flags:I when:event send:event reserved:H destination:I private:10s
+    with_value:value private2:8s expression_length:H source_length:B
+    string_length:B source:@source_length string:@string_length
+    expression:@expression_length
+    The expression is the authoring source text of the following bytecode
+    program. Its length includes the terminator when present.
+  0x02da  messenger
+    message_flags:I when_id:I send:event reserved:H destination:I private:10s
+    with_value:value when_info:I source_length:B string_length:B
+    source:@source_length string:@string_length
+  0x02df  set
+    reserved:4s when_id:I source_value:value target_value:value when_info:I
+    private:B ns:B nt:B nss:B nts:B extra:B source:@ns target:@nt
+    source_string:@nss target_string:@nts
+  0x02e4  timer messenger
+    timer_flags:I when:event send:event stop:event reserved:H destination:I
+    private:10s with_value:value hours:B minutes:B seconds:B hundredths:B
+    private2:18s source_length:B string_length:B source:@source_length
+    string:@string_length
+  0x02ee  collision detection
+    message_flags:I enable:event disable:event send:event reserved:H
+    destination:I private:10s with_value:value source_length:B string_length:B
+    source:@source_length string:@string_length
+  0x02f8  boundary detection
+    message_flags:H enable:event disable:event send:event reserved:H
+    destination:I private:10s with_value:value source_length:B string_length:B
+    source:@source_length string:@string_length
+  0x0302  keyboard messenger
+    message_flags:I reserved:H keys:H key:B private2:7s send:event reserved:H
+    destination:I private:10s with_value:value source_length:B string_length:B
+    source:@source_length string:@string_length
+  0x0321  boolean variable
+    value:B reserved:B
+  0x0322  integer variable
+    reserved:4s value:i
+  0x0324  range variable
+    reserved:4s min:i max:i
+  0x0326  point variable
+    reserved:4s value:point
+  0x0327  vector variable
+    reserved:4s angle:real magnitude:real
+  0x0328  float variable
+    reserved:4s value:real
+  0x0329  string variable
+    length:I reserved:4s value:@length
+  0x032a  text style
+    reserved:4s mac_font:H style:B extra:B points:H foreground:color
+    background:color alignment:H private:H apply:event remove:event
+    family_length:H family:@family_length
+  0x033e  object reference variable
+    reserved:I when:event
+  0x0384  image effect
+    effect_flags:I effect:H apply:event remove:event bevel:H tone:H
+    reserved:2s
+  0x03c0  miniscript
+    when:event private:12s
+  0x04c4  color table modifier
+    apply:event options:I private:4s palette_id:I
+  0x04ce  sound fade
+    private:4s enable:event disable:event volume:H duration:4s trailing:18s
+  0x04d8  save and restore
+    private:4s save:event restore:event value:value private2:8s np:B nf:B nv:B
+    ns:B variable:@nv string:@ns path:@np filename:@nf
+  0x04e2  save/restore project state
+    options:I save:event restore:event variable:value file_value:value
+    private2:4s nv:B ns:B nf:B nfs:B nd:B private:B variable_name:@nv
+    variable_string:@ns file_variable:@nf file_string:@nfs default_name:@nd
+
+0x208 drag motion has enable:event disable:event, two Mac or four Windows
+flag bytes, rect margins, and one u16 private. 0x21b/0x21c path motion has
+u32 motion flags, two events, u16 private, u16 count, bytes[4] private,
+u32 duration times 10000000, bytes[8] private. Each point has point position,
+u32 frame, u32 frame flags. The 0x21b version adds u32 message flags, event
+to send, u16 private, u32 destination, bytes[10] private, an internal value,
+two u8 string lengths followed by their respective strings.
+
+0x334 graphic modifier has u16 private, two events, three u16 values
+(private, ink, shape), bytes[4 Windows / 6 Mac] pattern, background color,
+foreground color, u16 border width, border color, u16 shadow, shadow color,
+bytes[22 Windows / 26 Mac] private, u16 pointCount, bytes[8] private, and
+pointCount platform points. An element's visual flags can include 0x1000
+indirect drawing, 0x8000 hidden, 0x10000 paused, 0x800000 editor expansion,
+0x02000000 cache bitmap, 0x10000000 editor selection. In animation flags
+0x08000000 enables looping and 0x10000000 alternating playback.
+
+MiniScript instruction streams
+------------------------------
+
+Modifiers 0x2bc and 0x3c0 append a serialized program to the body. Read five
+u32 values, in order: marker, instructionBytes, instructionCount, referenceCount,
+attributeCount. First bound instructionBytes independently. For each instruction
+read u16 opcode, u16 flags, u16 sizeIncludingSixByteHeader, then its operands.
+Instructions form a stack machine. After the code, each local reference is u32
+GUID, u8 nameBytes, u8 private, bytes[nameBytes]. Each attribute is u8 nameBytes,
+u8 private, bytes[nameBytes]. Counts can be zero.
+
+  0x0c9..0x0d7  Add, subtract, multiply, divide, power, Boolean AND, OR,
+                negate, NOT, equal, unequal, <=, <, >=, >. No inline operands.
+  0x0d8         Built-in function, u32 selector.
+  0x0d9..0x0db  Integer divide, remainder, concatenate. No inline operands.
+  0x12f..0x131  Construct point, range, vector. No inline operands.
+  0x135         Child/attribute access, u32 attribute index. Flag 1 gives
+                a reference. Flag 0x20 requests indexed access.
+  0x136,0x137   Append to list, create list. No inline operands.
+  0x138         Join another argument to a function call. No inline operands.
+                An N-argument call emits N-1 joins.
+  0x191         Push value. The common compiled form has a 48-byte operand:
+                u16 type followed by 46 bytes of storage. Type 0 is null,
+                0x15 real, 0x1a u8 boolean, 0x1d two u32 label words,
+                0x1f9 a u32 local reference, 0x1fa a u32 global reference.
+                Consume any inactive union storage through the instruction end.
+  0x192         Push global context, u32 selector.
+  0x193         String literal, u16 byte length, bytes[length], zero terminator.
+  0x3ea         Invoke a named function. Two u32 operands select its name
+                from the zero-based attribute table and supply argument count.
+  0x7d3         Branch, u32 mode (1 unconditional, 2 conditional), i32 byte
+                displacement, i32 instruction displacement. Both offsets
+                start at this instruction, and can be negative.
+  0x834         Assignment. No inline operands.
+  0x898         Send message. Operand is an event. Flag bits 4, 8, 16
+                suppress immediate delivery, cascade and relay.
+
+Extraction, byte preservation and interpretation limits
+-------------------------------------------------------
+
+An extractor should first walk the physical stream catalog, decode record
+boundaries, index catalog names and actual resource descriptors, then resolve
+payload locators. A resource need not have a catalog name. A reasonable stable
+identifier is the asset ID or a plug-in instance GUID and subresource ordinal.
+Duplicate definitions can be shared if the payload AND its interpretation agree.
+An external media reference and an unused catalog slot contain no extractable
+file. A resource pathname in the title need not name a readable local file.
+
+Portable representations include PNG for stills, monochrome labels and brushes,
+indexed PNG for palettes, RGBA PNG for alpha sprites, animated PNG for mToons,
+RIFF WAVE for PCM, Standard MIDI Files, relocated QuickTime movies and unchanged
+bytes for plain text. Conversions discard platform row padding, unused pixel bits
+and inactive storage. For exact preservation of the archive, keep its entire
+physical byte partition. A catalog range, stream ranges, and any intervening
+or trailing extents sorted by physical offset cover a segment. Partition
+overlaps into disjoint slices. Concatenating those slices in offset order must
+reconstruct its byte length and cryptographic digest. A digest verifies byte
+identity. It cannot establish the meaning of a private field.
+
+Palette selection can be changed by a modifier at runtime. The extraction
+policy for static previews uses a local DIB table, then a scene's sole explicit
+palette ID when available, then a generation-specific default. One-bit masks
+use white then black. The default color cube uses components 255,204,153,102,
+51,0. Red varies fastest in the 1.x Windows default and blue fastest in the
+2.x default. Append red, green, blue and gray ramps at intermediate levels
+238 through 17 excluding cube levels. Finish with black. In the 2.x display
+table entry 0 is black and 255 white. A unique element framerate is used when
+available. The independent animation preview otherwise uses 15 frames/second.
+These are display choices. Original indices, timing fields and all candidate
+palettes remain in the physical representation.
+
+Corrupt inputs can still contain independently indexed streams and resources.
+Continue at verified catalog boundaries. Within an interrupted stream, asset
+catalog addresses can recover an object if the actual record header and ID
+agree. Retain available bytes of incomplete payloads and identify the damage.
+An unsupported plug-in body remains a bounded object. An unknown codec may
+require the native descriptor and the original packet data. Neither runtime
+execution nor value inference is needed to preserve such data.
+
+Outstanding interpretation work includes private editor/handle fields,
+unassigned persistence flag bits, inactive unions, individual dialogue-track
+controls and third-party extension settings.
+Classic Mac and dual-platform layouts have less validation than Windows.
+MACE audio and QuickTime-component mToon codecs need additional decoders for
+portable conversion. The most direct evidence for unresolved semantics is the
+matching authoring/runtime or extension serializer, or controlled re-exports
+that change one authoring setting at a time. Corresponding Windows/Mac exports
+can distinguish real numeric fields from inert memory images.
+
+Implementation references
+-------------------------
+
+MTDisasm, compiled-object definitions and original format notes
+https://github.com/elasota/MTDisasm
+
+ScummVM, mTropolis persistence reader, asset loaders and extension classes
+https://github.com/scummvm/scummvm/tree/master/engines/mtropolis
+
+mTropolis 1.1 MOM Reference, persistence types and the extension programming model
+https://oldapplestuff.com/download/Macintosh/Macintosh_Garden/manuals/mtropolis_v1.1_MOM_Reference.PDF

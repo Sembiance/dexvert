@@ -6,5 +6,5 @@ export class mTropolisArchive extends Format
 	website    = "https://en.wikipedia.org/wiki/MTropolis";
 	ext        = [".mpl"];
 	magic      = ["mTropolis archive"];
-	converters = ["MTDisasm"];
+	converters = ["vibeExtract"];
 }

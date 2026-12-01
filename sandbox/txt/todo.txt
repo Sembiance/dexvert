@@ -131,6 +131,8 @@ Otherwise the ttf.js lib we vibe code will need to have a renderer and render to
 
 * Make a better windows hlp2pdf converter. Certainly give it helpdeco and my unHLPMVB.js to start. Goal is to vastly speed up
 
+* KTMDL 3D Model files: https://discmaster.textfiles.com/search?detection=4B544D444C*
+
 /---------------\
 | High Priority |
 \---------------/

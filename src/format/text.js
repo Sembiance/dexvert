@@ -78,6 +78,7 @@ export default
 		portableDraughtsNotation            : {name : "Portable Draughts Notation", ext : [".pdn"], magic : ["Portable Draughts Notation"], website : "http://fileformats.archiveteam.org/wiki/Portable_Draughts_Notation#Sample_files"},
 		portableGamingNotation              : {name : "Portable Gaming Notation", ext : [".pgn"], magic : ["Portable Gaming Notation", "application/vnd.chess-pgn"], weakMagic : true, website : "http://fileformats.archiveteam.org/wiki/PGN"},
 		privateWarsMaterialScript           : {name : "Private Wars Material script", ext : [".mat"], magic : ["Private Wars Material script"], weakMagic : true},
+		psychonautsAnimationActions         : {name : "Psychonauts Animation Actions", ext : [".asd"], magic : ["Psychonauts Animation Actions"]},
 		quake4AINavigationPathData          : {name : "Quake 4 AI navigation / path data", ext : [".aas32", ".aas48", ".aas96", ".aas128", ".aas250"], magic : ["Quake 4 AI navigation / path data"]},
 		quake4CollisionModel                : {name : "Quake 4 Collision Model", ext : [".cm"], magic : ["Quake 4 Collision Model"]},
 		quake4PreProcessedMap               : {name : "Quake 4 pre-processed Map", ext : [".proc"], magic : ["Quake 4 pre-processed Map"]},

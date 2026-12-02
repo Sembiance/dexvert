@@ -8,5 +8,5 @@ export class tajimaStich extends Format
 	forbidExtMatch = true;
 	magic          = ["Tajima stitch image"];
 	idMeta         = ({macFileType, macFileCreator}) => macFileType==="TAJI" && macFileCreator==="3dVE";
-	converters     = ["konvertor"];
+	converters     = ["filestar", "konvertor"];
 }

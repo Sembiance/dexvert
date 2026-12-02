@@ -3798,7 +3798,6 @@ export default
 		voxlapFrameAnimation                     : {name : "Voxlap Frame Animation", ext : [".kfa"], magic : ["Voxlap Frame Animation"], weakMagic : true},
 		voxlapVoxelData                          : {name : "Voxlap voxel data", ext : [".vxl"], magic : ["Voxlap voxel data"], weakMagic : true},
 		voxlapVoxelSprite                        : {name : "Voxlap voxel sprite", ext : [".kv6"], magic : ["Voxlap voxel sprite"], weakMagic : true},
-		vp3SewingMachineFile                     : {name : "VP3 sewing machine file", ext : [".vp3"], magic : ["VP3 sewing machine file", /^fmt\/2002( |$)/], weakMagic : true},
 		vRayMaterial                             : {name : "V-Ray Material", ext : [".mat", ".vismat"], magic : ["V-Ray Material"], weakMagic : true},
 		vstPreset                                : {name : "VST Preset", ext : [".vstpreset"], magic : ["VST Preset"], weakMagic : true},
 		vocalEyesHelp                            : {name : "Vocal-Eyes Help", ext : [".hlp"], magic : ["Vocal-Eyes Help"]},
